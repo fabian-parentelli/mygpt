@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+    <meta charset="UTF-8">
+    <title>Chat Streaming</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            margin: 2rem;
+            background-color: #f4f4f9;
+            color: #333;
+        }
+
+        #chat {
+            border: 1px solid #ddd;
+            padding: 1.5rem;
+            max-width: 800px;
+            /* Un poco más ancho para las tablas de Cerebras */
+            height: 500px;
+            overflow-y: auto;
+            background: white;
+            border-radius: 10px;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+        }
+
+        .message {
+            margin-bottom: 1.5rem;
+            line-height: 1.6;
+            font-size: 15px;
+        }
+
+        /* Estilos de Usuario */
+        .user {
+            color: #2c3e50;
+            font-weight: 600;
+            border-left: 4px solid #3498db;
+            padding-left: 12px;
+            background-color: #f8fbff;
+            padding-top: 5px;
+            padding-bottom: 5px;
+        }
+
+        /* Estilos del Asistente (Unificado) */
+        .assistant {
+            color: #2c3e50;
+            /* Texto oscuro para mejor lectura */
+            border-left: 4px solid #27ae60;
+            padding-left: 12px;
+            word-break: break-word;
+            white-space: normal;
+        }
+
+        /* Títulos dentro de la respuesta */
+        .assistant h1,
+        .assistant h2,
+        .assistant h3 {
+            font-size: 1.1rem;
+            margin: 15px 0 10px 0;
+            color: #1b5e20;
+            /* Verde oscuro para títulos */
+            border-bottom: 1px solid #eee;
+        }
+
+        /* Bloques de código */
+        .assistant pre {
+            background: #282c34;
+            color: #abb2bf;
+            padding: 12px;
+            border-radius: 6px;
+            overflow-x: auto;
+            font-family: 'Consolas', monospace;
+            font-size: 0.9rem;
+        }
+
+        /* Tablas (Cerebras las usa mucho) */
+        .assistant table {
+            border-collapse: collapse;
+            width: 100%;
+            margin: 15px 0;
+            font-size: 0.85rem;
+            background: #fff;
+        }
+
+        .assistant th,
+        .assistant td {
+            border: 1px solid #dfe2e5;
+            padding: 8px 12px;
+        }
+
+        .assistant th {
+            background-color: #f6f8fa;
+            font-weight: bold;
+        }
+
+        /* Párrafos y Listas */
+        .assistant p {
+            margin-bottom: 10px;
+        }
+
+        .assistant ul,
+        .assistant ol {
+            padding-left: 20px;
+        }
+
+        /* Contenedor de entrada */
+        #input-container {
+            margin-top: 1rem;
+            display: flex;
+            gap: 10px;
+            max-width: 800px;
+        }
+
+        #input {
+            flex: 1;
+            padding: 0.8rem;
+            border-radius: 6px;
+            border: 1px solid #ccc;
+            outline: none;
+        }
+
+        #input:focus {
+            border-color: #27ae60;
+        }
+
+        #send {
+            padding: 0.8rem 1.5rem;
+            background: #27ae60;
+            color: white;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: background 0.2s;
+        }
+
+        #send:hover {
+            background: #219150;
+        }
+    </style>
+</head>
+
+<body>
+
+    <h1>Chat Streaming</h1>
+
+    <div id="chat"></div>
+
+    <div id="input-container">
+        <input type="text" id="input" placeholder="Escribí tu mensaje..." />
+        <button id="send">Enviar</button>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+
+    <script>
+        const chatDiv = document.getElementById('chat');
+        const input = document.getElementById('input');
+        const sendBtn = document.getElementById('send');
+
+        let messages = [];
+
+        function appendMessageContainer(role) {
+            const div = document.createElement('div');
+            div.className = `message ${role}`;
+            chatDiv.appendChild(div);
+            return div;
+        }
+
+        async function sendMessage(history) {
+            const response = await fetch('http://localhost:6061/api/gpt', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ messages: history })
+            });
+
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let assistantText = '';
+
+            // 1. Creamos el contenedor del asistente una sola vez
+            const assistantDiv = document.createElement('div');
+            assistantDiv.className = 'message assistant';
+            chatDiv.appendChild(assistantDiv);
+
+            while (true) {
+                const { value, done } = await reader.read();
+                if (done) break;
+
+                const chunk = decoder.decode(value, { stream: true });
+
+                // 2. Separamos por líneas (formato SSE)
+                const lines = chunk.split('\n');
+
+                for (let line of lines) {
+                    // 3. REGLA DE ORO: Usar slice(6) en lugar de un replace con regex
+                    // Esto quita "data: " (exactamente 6 caracteres) y deja CUALQUIER espacio que venga después
+                    if (line.startsWith('data: ')) {
+                        const content = line.slice(6);
+
+                        if (content.trim() === '[DONE]') break;
+
+                        assistantText += content;
+
+                        // 4. Renderizamos el Markdown acumulado
+                        // Esto hará que las tablas de Cerebras y los textos de Groq se vean perfectos
+                        assistantDiv.innerHTML = marked.parse(assistantText);
+
+                        // Auto-scroll
+                        chatDiv.scrollTop = chatDiv.scrollHeight;
+                    }
+                }
+            }
+        }
+
+        sendBtn.addEventListener('click', () => {
+            const text = input.value.trim();
+            if (!text) return;
+
+            const userDiv = appendMessageContainer('user');
+            userDiv.textContent = text;
+
+            messages.push({ role: 'user', content: text });
+            input.value = '';
+
+            sendMessage(messages);
+        });
+    </script>
+
+</body>
+
+</html>
